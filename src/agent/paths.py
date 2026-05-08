@@ -28,3 +28,19 @@ def documents_storage_dir() -> Path:
 
 def rag_storage_dir() -> Path:
     return project_root() / "storage" / "rag"
+
+
+def integrations_config_dir() -> Path:
+    return project_root() / "configs" / "integrations"
+
+
+def mcp_integration_config_file() -> Path:
+    return integrations_config_dir() / "mcp.yaml"
+
+
+def jobs_state_dir() -> Path:
+    return project_root() / "state" / "jobs"
+
+
+def tasks_state_dir() -> Path:
+    return project_root() / "state" / "tasks"

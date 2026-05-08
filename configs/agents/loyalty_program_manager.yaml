@@ -13,4 +13,7 @@ memory_types:
   - task_context
 tool_policy:
   - get_datetime
-  - document_
+  - fetch_website
+  - schedule
+  - task_
+  - mcp_documents_document_

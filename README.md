@@ -16,6 +16,10 @@ A basic command-line chat app using the OpenAI Responses API with streamed outpu
 - Embedding similarity test command
 - Document RAG ingestion from local files and URLs
 - Chat-time RAG retrieval on every user message with source injection
+- MCP tool integration via HTTP-configured servers
+- Dedicated HTTP MCP server for `document_*` tools
+- Agent runtime polling process for persisted jobs (`state/jobs/{id}.json`)
+- Task processor with LLM-driven `validate -> plan -> work` execution
 - Slash commands to control chat flow and active agent
 - Secrets loaded from `.env`
 
@@ -32,12 +36,48 @@ Required fields:
 - `behavior` (string)
 - `capabilities` (list of strings)
 - `memory_types` (list of memory type identifiers from `configs/memory/*.yaml`)
-- `tool_policy` (list of tool names/prefixes, e.g. `get_datetime`, `document_`)
+- `tool_policy` (list of tool names/prefixes, e.g. `get_datetime`, `mcp_documents_document_`)
+  You can also enable `schedule` and `task_` tools to enqueue runtime jobs from chat.
 
 Included examples:
 
 - `configs/agents/personal_assistant.yaml`
 - `configs/agents/loyalty_program_manager.yaml`
+
+## MCP Integration Configuration
+
+MCP servers are configured in:
+
+`configs/integrations/mcp.yaml`
+
+This project currently supports HTTP MCP servers.
+
+Example:
+
+```yaml
+servers:
+  local_example:
+    enabled: true
+    url: "http://127.0.0.1:7001"
+    tool_prefix: "mcp_local_"
+    include_tools: []
+    exclude_tools: []
+    auth_headers:
+      Authorization: "Bearer ${MCP_TOKEN}"
+      X-API-Key: "${MCP_API_KEY:-optional-default}"
+    timeout_seconds: 30.0
+    protocol_version: "2025-06-18"
+```
+
+Discovered MCP tools are merged with builtin tools and can be enabled for an agent through `tool_policy` by full name or prefix (for example `mcp_local_`).
+Configured `auth_headers` are attached to MCP requests via `params._meta.headers`.
+Header values support environment expansion with `${VAR}` and `${VAR:-default}`.
+
+The repository includes a dedicated `documents` MCP integration entry:
+
+- URL: `http://127.0.0.1:7001/mcp`
+- Prefix: `mcp_documents_`
+- Tools: `document_create`, `document_read`, `document_update`, `document_list`
 
 ## Memory Configuration
 
@@ -107,6 +147,38 @@ Start chat loop:
 ```bash
 PYTHONPATH=src python3 -m agent.cli chat
 ```
+
+Run dedicated documents MCP server (HTTP):
+
+```bash
+PYTHONPATH=src python3 -m agent.cli serve-documents-mcp
+```
+
+Optional:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli serve-documents-mcp --host 127.0.0.1 --port 7001 --path /mcp
+```
+
+Run agent runtime polling process:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli run-agent-runtime
+```
+
+Run a single cycle and exit:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli run-agent-runtime --once
+```
+
+Task tools available in chat:
+
+- `task_create(objective)`
+- `task_get(task_id)`
+- `task_list()`
+- `task_schedule(task_id, step?)` where `step` is `validate|plan|work` (default `validate`)
+- `schedule(job_type, arguments?)` for generic job enqueue
 
 Or install as a script and run:
 
@@ -261,5 +333,13 @@ Optional vector command settings:
 - RAG results are reranked by final score:
   `0.7 * user_input_match + 0.3 * memory_item_relevance`.
 - Builtin tools are routed via a tool port and include:
-  `get_datetime`, `document_create`, `document_read`, `document_update`, `document_list`.
-- Documents used by builtin document tools are stored under `storage/documents`.
+  `get_datetime`, `fetch_website`, `schedule`.
+- `document_*` tools are exposed via the dedicated documents MCP server with prefix `mcp_documents_`.
+- Documents are stored under `storage/documents`.
+- Scheduled jobs are stored under `state/jobs/{id}.json` and include state transitions:
+  `queued` -> `running` -> `succeeded` or `failed`.
+- Initial processor set includes `echo` job type, which prints a runtime log line.
+- Task state is persisted under `state/tasks/{id}.json`.
+- `task_step` processor executes LLM-backed structured steps:
+  `validate` (objective clarity), `plan` (execution plan), `work` (objective execution using tools including MCP).
+- The processor self-schedules the next task step as a new job to persist each transition between steps.

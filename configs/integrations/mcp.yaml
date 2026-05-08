@@ -1,0 +1,37 @@
+servers:
+  documents:
+    enabled: true
+    url: "http://127.0.0.1:7001/mcp"
+    tool_prefix: "mcp_documents_"
+    include_tools:
+      - document_create
+      - document_read
+      - document_update
+      - document_list
+    exclude_tools: []
+    auth_headers: {}
+    timeout_seconds: 30.0
+    protocol_version: "2025-06-18"
+
+  local_example:
+    enabled: false
+    url: "http://127.0.0.1:7001"
+    tool_prefix: "mcp_local_"
+    include_tools: []
+    exclude_tools: []
+    auth_headers:
+      Authorization: "Bearer ${MCP_LOCAL_TOKEN:-replace_me}"
+      X-API-Key: "${MCP_LOCAL_API_KEY:-replace_me}"
+    timeout_seconds: 30.0
+    protocol_version: "2025-06-18"
+
+  github:
+    enabled: true
+    url: "https://api.githubcopilot.com/mcp/"
+    tool_prefix: "mcp_github_"
+    include_tools: []
+    exclude_tools: []
+    auth_headers:
+      Authorization: "Bearer ${CODEX_GITHUB_PERSONAL_ACCESS_TOKEN:-replace_me}"
+    timeout_seconds: 30.0
+    protocol_version: "2025-06-18"

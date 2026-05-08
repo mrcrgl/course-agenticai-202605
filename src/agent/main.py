@@ -19,14 +19,25 @@ from .agents import (
     load_agents,
 )
 from .llm_tools import run_turn_with_tools
+from .jobs import JobFileRepository
+from .mcp_config import MCPConfigError, load_mcp_integration_config
+from .mcp_tool_port import MCPToolPort
 from .memory_config import MemoryConfigError, load_memory_types
 from .memory_files import MemoryFileRepository
 from .memory_runtime import ChatMessage, InjectionDebugItem, MemoryRuntime
-from .paths import agents_config_dir, documents_storage_dir, memory_config_dir, memory_state_dir
+from .paths import (
+    agents_config_dir,
+    jobs_state_dir,
+    mcp_integration_config_file,
+    memory_config_dir,
+    memory_state_dir,
+    tasks_state_dir,
+)
 from .qdrant_ops import DEFAULT_COLLECTION, DEFAULT_EMBEDDING_MODEL
 from .rag_ingestion import DEFAULT_RAG_COLLECTION
 from .rag_runtime import ChatRAGRuntime, RAGDebugItem, SimpleReRanker
-from .tools_port import BuiltinToolPort, ToolSpec
+from .tools_port import BuiltinToolPort, CompositeToolPort, ToolPort, ToolSpec
+from .tasks import TaskFileRepository
 
 DEFAULT_MODEL = "gpt-5"
 
@@ -278,6 +289,11 @@ def run_chat_loop() -> int:
     except MemoryConfigError as exc:
         print(f"Memory configuration error: {exc}", file=sys.stderr)
         return 1
+    try:
+        mcp_config = load_mcp_integration_config(mcp_integration_config_file())
+    except MCPConfigError as exc:
+        print(f"MCP configuration error: {exc}", file=sys.stderr)
+        return 1
     for agent in agents.values():
         for memory_id in agent.memory_types:
             if memory_id not in memory_types:
@@ -319,7 +335,11 @@ def run_chat_loop() -> int:
         fetch_k=_env_int("RAG_CHAT_FETCH_K", 12),
         score_threshold=_env_float("RAG_CHAT_SCORE_THRESHOLD", 0.4),
     )
-    tool_port = BuiltinToolPort(documents_storage_dir())
+    jobs_repository = JobFileRepository(jobs_state_dir())
+    tasks_repository = TaskFileRepository(tasks_state_dir())
+    builtin_tool_port = BuiltinToolPort(jobs_repository, tasks_repository)
+    mcp_tool_port = MCPToolPort.from_config(mcp_config)
+    tool_port: ToolPort = CompositeToolPort([builtin_tool_port, mcp_tool_port])
     all_tools = tool_port.list_tools()
     memory_repository = MemoryFileRepository(memory_state_dir())
     memory_runtime = MemoryRuntime(
@@ -399,7 +419,7 @@ def run_chat_loop() -> int:
                 user_text=user_text,
                 previous_response_id=cast(Optional[str], state["previous_response_id"]),
                 system_prompt=system_prompt,
-                tool_port=cast(BuiltinToolPort, state["tool_port"]),
+                tool_port=cast(ToolPort, state["tool_port"]),
                 enabled_tool_specs=_enabled_tool_specs(state),
             )
             print(f"Assistant> {turn.assistant_text}")

@@ -12,9 +12,21 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from qdrant_client import QdrantClient
 
+from .agent_runtime import AgentRuntime
 from .main import run_chat_loop
+from .documents_mcp_server import serve_documents_mcp_server
+from .jobs import JobFileRepository
+from .mcp_config import MCPConfigError, load_mcp_integration_config
+from .mcp_tool_port import MCPToolPort
 from .memory_files import MemoryFileRepository
-from .paths import memory_state_dir, rag_storage_dir
+from .paths import (
+    documents_storage_dir,
+    jobs_state_dir,
+    mcp_integration_config_file,
+    memory_state_dir,
+    rag_storage_dir,
+    tasks_state_dir,
+)
 from .qdrant_ops import (
     DEFAULT_COLLECTION,
     DEFAULT_EMBEDDING_MODEL,
@@ -23,6 +35,10 @@ from .qdrant_ops import (
     pair_similarity,
     similarity_against_baked_strings,
 )
+from .runtime_processors import EchoProcessor
+from .runtime_processors import TaskProcessor
+from .tasks import TaskFileRepository
+from .tools_port import BuiltinToolPort, CompositeToolPort
 from .rag_ingestion import (
     DEFAULT_RAG_COLLECTION,
     FactExtractor,
@@ -110,8 +126,62 @@ def _rag_embed_batch_size() -> int:
         return 64
 
 
+def _agent_runtime_poll_interval() -> float:
+    raw = os.getenv("AGENT_RUNTIME_POLL_INTERVAL", "2.0").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return 2.0
+    return value if value > 0 else 2.0
+
+
 def cmd_chat(_: argparse.Namespace) -> int:
     return run_chat_loop()
+
+
+def cmd_run_agent_runtime(args: argparse.Namespace) -> int:
+    repository = JobFileRepository(jobs_state_dir())
+    tasks_repository = TaskFileRepository(tasks_state_dir())
+    builtin_tool_port = BuiltinToolPort(repository, tasks_repository)
+    try:
+        mcp_config = load_mcp_integration_config(mcp_integration_config_file())
+    except MCPConfigError as exc:
+        raise RuntimeError(f"MCP configuration error: {exc}") from exc
+    mcp_tool_port = MCPToolPort.from_config(mcp_config)
+    tool_port = CompositeToolPort([builtin_tool_port, mcp_tool_port])
+    openai_client = _require_openai_client()
+    task_processor = TaskProcessor(
+        openai_client=openai_client,
+        jobs_repository=repository,
+        tasks_repository=tasks_repository,
+        tool_port=tool_port,
+        tool_specs=tool_port.list_tools(),
+    )
+    runtime = AgentRuntime(
+        repository=repository,
+        processors={
+            "echo": EchoProcessor(),
+            "task_step": task_processor,
+        },
+    )
+    if args.once:
+        handled = runtime.run_once()
+        print(f"[runtime] completed one cycle, handled_jobs={handled}")
+        return 0
+    try:
+        runtime.run_polling(poll_interval_seconds=float(args.poll_interval))
+    except KeyboardInterrupt:
+        print("\n[runtime] stopped")
+    return 0
+
+
+def cmd_serve_documents_mcp(args: argparse.Namespace) -> int:
+    return serve_documents_mcp_server(
+        documents_root=documents_storage_dir(),
+        host=args.host,
+        port=args.port,
+        path=args.path,
+    )
 
 
 def cmd_ingest_memory(_: argparse.Namespace) -> int:
@@ -318,6 +388,45 @@ def build_parser() -> argparse.ArgumentParser:
 
     chat_parser = subparsers.add_parser("chat", help="Start the interactive chat loop.")
     chat_parser.set_defaults(handler=cmd_chat)
+
+    runtime_parser = subparsers.add_parser(
+        "run-agent-runtime",
+        help="Run polling runtime that executes queued jobs with processors.",
+    )
+    runtime_parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=_agent_runtime_poll_interval(),
+        help="Polling interval in seconds (default: AGENT_RUNTIME_POLL_INTERVAL or 2.0).",
+    )
+    runtime_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run a single polling cycle and exit.",
+    )
+    runtime_parser.set_defaults(handler=cmd_run_agent_runtime)
+
+    serve_mcp_parser = subparsers.add_parser(
+        "serve-documents-mcp",
+        help="Run the dedicated HTTP MCP server for document_* tools.",
+    )
+    serve_mcp_parser.add_argument(
+        "--host",
+        default=os.getenv("DOCUMENTS_MCP_HOST", "127.0.0.1"),
+        help="Host for the documents MCP server (default: DOCUMENTS_MCP_HOST or 127.0.0.1).",
+    )
+    serve_mcp_parser.add_argument(
+        "--port",
+        type=_positive_int_arg,
+        default=int(os.getenv("DOCUMENTS_MCP_PORT", "7001")),
+        help="Port for the documents MCP server (default: DOCUMENTS_MCP_PORT or 7001).",
+    )
+    serve_mcp_parser.add_argument(
+        "--path",
+        default=os.getenv("DOCUMENTS_MCP_PATH", "/mcp"),
+        help="HTTP path for MCP endpoint (default: DOCUMENTS_MCP_PATH or /mcp).",
+    )
+    serve_mcp_parser.set_defaults(handler=cmd_serve_documents_mcp)
 
     ingest_parser = subparsers.add_parser(
         "ingest-memory",
