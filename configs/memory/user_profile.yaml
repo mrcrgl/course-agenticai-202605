@@ -1,0 +1,17 @@
+identifier: user_profile
+derivation:
+  model: gpt-5-nano
+  max_messages: 12
+  score_threshold: 0.60
+  inject_previous_memory: true
+  previous_memory_last_n: 10
+  prompt: |
+    Extract durable user profile memory from the conversation.
+    Focus on stable preferences, constraints, goals, and recurring context.
+    Do not store secrets, credentials, or one-off trivia.
+injection:
+  #strategy: last_n
+  #last_n: 10
+  strategy: rag
+  top_k: 5
+  token_budget: 300

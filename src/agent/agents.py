@@ -7,6 +7,8 @@ from pathlib import Path
 
 import yaml
 
+from .paths import agents_config_dir
+
 
 class AgentConfigError(Exception):
     """Raised when agent configuration is missing or invalid."""
@@ -18,16 +20,8 @@ class AgentDefinition:
     role: str
     behavior: str
     capabilities: list[str]
-
-
-def project_root() -> Path:
-    """Return repository root path from the package source tree."""
-    return Path(__file__).resolve().parents[2]
-
-
-def agents_config_dir() -> Path:
-    """Return the expected directory containing agent YAML configs."""
-    return project_root() / "configs" / "agents"
+    memory_types: list[str]
+    tool_policy: list[str]
 
 
 def _expect_string(data: dict, key: str, source: Path) -> str:
@@ -50,6 +44,27 @@ def _expect_capabilities(data: dict, source: Path) -> list[str]:
     return capabilities
 
 
+def _expect_string_list(
+    data: dict,
+    key: str,
+    source: Path,
+    allow_empty: bool,
+) -> list[str]:
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise AgentConfigError(f"{source}: '{key}' must be a list")
+
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise AgentConfigError(f"{source}: '{key}' must contain non-empty strings")
+        items.append(item.strip())
+
+    if not allow_empty and not items:
+        raise AgentConfigError(f"{source}: '{key}' must be a non-empty list")
+    return items
+
+
 def load_agent(path: Path) -> AgentDefinition:
     with path.open("r", encoding="utf-8") as file_obj:
         raw = yaml.safe_load(file_obj) or {}
@@ -62,6 +77,8 @@ def load_agent(path: Path) -> AgentDefinition:
         role=_expect_string(raw, "role", path),
         behavior=_expect_string(raw, "behavior", path),
         capabilities=_expect_capabilities(raw, path),
+        memory_types=_expect_string_list(raw, "memory_types", path, allow_empty=True),
+        tool_policy=_expect_string_list(raw, "tool_policy", path, allow_empty=True),
     )
 
 

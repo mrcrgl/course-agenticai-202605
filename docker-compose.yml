@@ -1,0 +1,10 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: agent-qdrant
+    restart: unless-stopped
+    ports:
+      - "7333:6333"
+      - "7334:6334"
+    volumes:
+      - ./state/qdrant:/qdrant/storage

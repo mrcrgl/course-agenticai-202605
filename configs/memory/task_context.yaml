@@ -1,0 +1,15 @@
+identifier: task_context
+derivation:
+  model: gpt-5-nano
+  max_messages: 8
+  score_threshold: 0.50
+  inject_previous_memory: true
+  previous_memory_last_n: 10
+  prompt: |
+    Extract concise task memory from the conversation.
+    Focus on active tasks, commitments, deadlines, and decisions.
+    Skip resolved tasks and transient chitchat.
+injection:
+  strategy: rag
+  top_k: 5
+  token_budget: 260

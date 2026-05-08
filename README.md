@@ -7,7 +7,15 @@ A basic command-line chat app using the OpenAI Responses API with streamed outpu
 - Streaming assistant responses in real time
 - Multi-turn chat via `previous_response_id`
 - YAML-defined agent profiles under `configs/agents/*.yaml`
+- YAML-defined memory strategy profiles under `configs/memory/*.yaml`
 - Agent-aware system prompt enforcement (role, behavior, capabilities)
+- Asynchronous memory derivation after each assistant response
+- Memory injection with strategy + token budget controls
+- Filesystem memory persistence as YAML entries in `state/memory/`
+- Qdrant vector ingestion and cleanup commands
+- Embedding similarity test command
+- Document RAG ingestion from local files and URLs
+- Chat-time RAG retrieval on every user message with source injection
 - Slash commands to control chat flow and active agent
 - Secrets loaded from `.env`
 
@@ -23,11 +31,45 @@ Required fields:
 - `role` (string)
 - `behavior` (string)
 - `capabilities` (list of strings)
+- `memory_types` (list of memory type identifiers from `configs/memory/*.yaml`)
+- `tool_policy` (list of tool names/prefixes, e.g. `get_datetime`, `document_`)
 
 Included examples:
 
 - `configs/agents/personal_assistant.yaml`
 - `configs/agents/loyalty_program_manager.yaml`
+
+## Memory Configuration
+
+Each memory type is a YAML file at:
+
+`configs/memory/{memory}.yaml`
+
+Required fields:
+
+- `identifier` (string)
+- `derivation.model` (string, recommended small model like `gpt-5-nano`)
+- `derivation.max_messages` (positive int)
+- `derivation.score_threshold` (float, `0.0` to `1.0`)
+- `derivation.inject_previous_memory` (bool)
+- `derivation.previous_memory_last_n` (positive int)
+- `derivation.prompt` (string)
+- `injection.strategy` (`last_n` or `rag`)
+- `injection.token_budget` (positive int)
+- if `injection.strategy=last_n`: `injection.last_n` (positive int)
+- if `injection.strategy=rag`: `injection.top_k` (positive int)
+
+Included examples:
+
+- `configs/memory/user_profile.yaml`
+- `configs/memory/task_context.yaml`
+
+Derived entries are persisted as one file per memory entry:
+
+- `state/memory/{name}.yaml`
+
+Each file includes `agent_id`, and memory is injected only for the currently selected agent.
+Each file also includes a `relevance` score (`0.0` to `1.0`) for the memory entry.
 
 ## Setup
 
@@ -54,16 +96,136 @@ OPENAI_AGENT=personal_assistant
 
 ## Run
 
+Show command help (default when no command is provided):
+
 ```bash
-PYTHONPATH=src python3 -m agent.main
+PYTHONPATH=src python3 -m agent.cli
+```
+
+Start chat loop:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli chat
 ```
 
 Or install as a script and run:
 
 ```bash
 python3 -m pip install -e .
-openai-chat
+openai-chat chat
 ```
+
+## Docker Compose (Qdrant)
+
+Start Qdrant:
+
+```bash
+docker compose up -d qdrant
+```
+
+Qdrant is exposed on `http://localhost:7333`.
+
+## Vector Commands
+
+Ingest existing memory files from `state/memory/*.yaml` into Qdrant:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli ingest-memory
+```
+
+Clear the configured Qdrant collection:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli clear-vectors
+```
+
+Test embedding similarity against 10 baked random fact strings:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli test-embeddings "your input text"
+```
+
+Interactively compare two user inputs (keyboard input), print both vectors, and cosine similarity:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli compare-embeddings
+```
+
+Ingest documents for RAG from local files and/or URLs:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli ingest-rag-documents ./notes.txt https://example.com/file.pdf
+```
+
+Embed/upsert previously chunked files in batches:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli embed-rag-chunks --batch-size 64
+```
+
+Embed only specific sources by hash or chunk file path:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli embed-rag-chunks cf1800f0... ./storage/rag/abc_chunked.json
+```
+
+Tune parallelism:
+
+```bash
+PYTHONPATH=src python3 -m agent.cli ingest-rag-documents ./docs/*.pdf --workers 4 --pdf-fact-workers 6
+```
+
+Supported source types:
+
+- text
+- csv
+- pdf
+- images
+
+RAG ingestion storage layout:
+
+- raw file: `storage/rag/{sha256_hash}.{ext}`
+- metadata: `storage/rag/{sha256_hash}_metadata.json`
+- chunk list: `storage/rag/{sha256_hash}_chunked.json`
+
+The metadata file includes fields such as:
+
+- `loaded_at`
+- `ingested_at`
+- `uri`
+- `canonical_uri`
+- `media_type`
+- `hash`
+
+For PDFs, each page is rendered and processed. Tables and images are sent to the LLM to extract facts.
+For CSV (table-like) and image sources, LLM-assisted fact extraction is also applied.
+After chunking, run `embed-rag-chunks` to embed and upsert in batches.
+
+Metadata stored per ingested vector includes:
+
+- `ingestion_date`
+- `source_of_information`
+- `memory_type`
+- `agent_id`
+- plus original memory text/relevance/timestamp fields
+
+## Environment
+
+Optional vector command settings:
+
+- `OPENAI_EMBEDDING_MODEL` (default: `text-embedding-3-small`)
+- `QDRANT_URL` (default: `http://localhost:7333`)
+- `QDRANT_API_KEY` (optional)
+- `QDRANT_COLLECTION` (default: `agent_memory`)
+- `QDRANT_RAG_COLLECTION` (default: `rag_documents`)
+- `MEMORY_SOURCE_OF_INFORMATION` (default: `derived_memory`)
+- `OPENAI_RAG_EXTRACTION_MODEL` (default: `gpt-5`)
+- `RAG_INGEST_WORKERS` (default: `2`)
+- `RAG_PDF_FACT_WORKERS` (default: `4`)
+- `RAG_EMBED_BATCH_SIZE` (default: `64`)
+- `RAG_CHAT_TOP_K` (default: `4`)
+- `RAG_CHAT_FETCH_K` (default: `12`)
+- `RAG_CHAT_SCORE_THRESHOLD` (default: `0.4`)
 
 ## Slash Commands
 
@@ -75,6 +237,9 @@ openai-chat
 - `/agent <identifier>` select active agent and reset thread
 - `/model` show current model
 - `/model <name>` set model
+- `/tools` list all tools and mark those available to current agent
+- `/memory` show current memory injection snapshot
+- `/memory clear` clear derived memory entries
 - `/system` show extra system instructions
 - `/system clear` clear extra system instructions
 - `/system <text>` set extra system instructions
@@ -82,5 +247,19 @@ openai-chat
 ## Notes
 
 - Press `Ctrl+C` while streaming to stop the current response.
+- On each user message, chat performs RAG retrieval from `QDRANT_RAG_COLLECTION`.
+- Retrieved snippets are reranked by a simple reranker stub and injected into the system prompt with source labels.
 - Agent role/behavior/capabilities are injected into every request's system instructions.
 - Out-of-scope requests are expected to be declined according to the active agent profile.
+- Memory derivation runs asynchronously and does not block the prompt loop.
+- Derived memory is scoped per agent and persisted to `state/memory/*.yaml`.
+- Derived entries are stored only when `relevance >= derivation.score_threshold`.
+- When `derivation.inject_previous_memory` is true, recent persisted memory is injected during derivation to produce only new or updated entries.
+- Only memory kinds listed in each agent's `memory_types` are derived and injected for that agent.
+- For `rag` injection, the user message is embedded and queried in Qdrant with strict filters:
+  `memory_type=<current type>` and `agent_id=<active agent>`, with `score_threshold=0.4`.
+- RAG results are reranked by final score:
+  `0.7 * user_input_match + 0.3 * memory_item_relevance`.
+- Builtin tools are routed via a tool port and include:
+  `get_datetime`, `document_create`, `document_read`, `document_update`, `document_list`.
+- Documents used by builtin document tools are stored under `storage/documents`.
