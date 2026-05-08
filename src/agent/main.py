@@ -2,44 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import shlex
 import sys
 from typing import Optional, cast
 
 from dotenv import load_dotenv
-from openai import OpenAI
-from qdrant_client import QdrantClient
 
-from .agents import (
-    AgentConfigError,
-    AgentDefinition,
-    build_agent_system_prompt,
-    default_agent_identifier,
-    load_agents,
-)
+from .agents import AgentDefinition, build_agent_system_prompt
+from .chat_bootstrap import build_chat_bootstrap
 from .llm_tools import run_turn_with_tools
-from .jobs import JobFileRepository
-from .mcp_config import MCPConfigError, load_mcp_integration_config
-from .mcp_tool_port import MCPToolPort
-from .memory_config import MemoryConfigError, load_memory_types
-from .memory_files import MemoryFileRepository
 from .memory_runtime import ChatMessage, InjectionDebugItem, MemoryRuntime
-from .paths import (
-    agents_config_dir,
-    jobs_state_dir,
-    mcp_integration_config_file,
-    memory_config_dir,
-    memory_state_dir,
-    tasks_state_dir,
-)
-from .qdrant_ops import DEFAULT_COLLECTION, DEFAULT_EMBEDDING_MODEL
-from .rag_ingestion import DEFAULT_RAG_COLLECTION
-from .rag_runtime import ChatRAGRuntime, RAGDebugItem, SimpleReRanker
-from .tools_port import BuiltinToolPort, CompositeToolPort, ToolPort, ToolSpec
-from .tasks import TaskFileRepository
-
-DEFAULT_MODEL = "gpt-5"
+from .rag_runtime import ChatRAGRuntime, RAGDebugItem
+from .tools_port import ToolPort, ToolSpec
 
 
 HELP_TEXT = """Commands:
@@ -118,23 +92,6 @@ def _build_system_prompt(
     if extra:
         sections.append(f"Additional instructions:\n{extra}")
     return "\n\n".join(sections), debug_items, rag_debug_items
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name, str(default)).strip()
-    try:
-        value = int(raw)
-    except ValueError:
-        return default
-    return max(1, value)
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name, str(default)).strip()
-    try:
-        return float(raw)
-    except ValueError:
-        return default
 
 
 def _print_agent(agent: AgentDefinition, is_current: bool = False) -> None:
@@ -274,95 +231,15 @@ def handle_command(command_line: str, state: dict[str, object]) -> bool:
 def run_chat_loop() -> int:
     load_dotenv()
 
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("Missing OPENAI_API_KEY. Add it to your .env file.", file=sys.stderr)
-        return 1
-
     try:
-        agents = load_agents(agents_config_dir())
-    except AgentConfigError as exc:
-        print(f"Agent configuration error: {exc}", file=sys.stderr)
+        bootstrap = build_chat_bootstrap()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
         return 1
-    try:
-        memory_types = load_memory_types(memory_config_dir())
-    except MemoryConfigError as exc:
-        print(f"Memory configuration error: {exc}", file=sys.stderr)
-        return 1
-    try:
-        mcp_config = load_mcp_integration_config(mcp_integration_config_file())
-    except MCPConfigError as exc:
-        print(f"MCP configuration error: {exc}", file=sys.stderr)
-        return 1
-    for agent in agents.values():
-        for memory_id in agent.memory_types:
-            if memory_id not in memory_types:
-                print(
-                    (
-                        f"Agent configuration error: agent '{agent.identifier}' references "
-                        f"unknown memory type '{memory_id}'"
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
 
-    requested_agent = os.getenv("OPENAI_AGENT", "").strip()
-    if requested_agent and requested_agent in agents:
-        current_agent_id = requested_agent
-    elif requested_agent and requested_agent not in agents:
-        print(
-            f"OPENAI_AGENT '{requested_agent}' not found, falling back to default.",
-            file=sys.stderr,
-        )
-        current_agent_id = default_agent_identifier(agents)
-    else:
-        current_agent_id = default_agent_identifier(agents)
-
-    client = OpenAI(api_key=api_key)
-    qdrant_url = os.getenv("QDRANT_URL", "http://localhost:7333")
-    qdrant_api_key = os.getenv("QDRANT_API_KEY") or None
-    qdrant_collection = os.getenv("QDRANT_COLLECTION", DEFAULT_COLLECTION)
-    qdrant_rag_collection = os.getenv("QDRANT_RAG_COLLECTION", DEFAULT_RAG_COLLECTION)
-    embedding_model = os.getenv("OPENAI_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-    qdrant_client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
-    rag_runtime = ChatRAGRuntime(
-        client=client,
-        qdrant_client=qdrant_client,
-        qdrant_collection=qdrant_rag_collection,
-        embedding_model=embedding_model,
-        reranker=SimpleReRanker(),
-        top_k=_env_int("RAG_CHAT_TOP_K", 4),
-        fetch_k=_env_int("RAG_CHAT_FETCH_K", 12),
-        score_threshold=_env_float("RAG_CHAT_SCORE_THRESHOLD", 0.4),
-    )
-    jobs_repository = JobFileRepository(jobs_state_dir())
-    tasks_repository = TaskFileRepository(tasks_state_dir())
-    builtin_tool_port = BuiltinToolPort(jobs_repository, tasks_repository)
-    mcp_tool_port = MCPToolPort.from_config(mcp_config)
-    tool_port: ToolPort = CompositeToolPort([builtin_tool_port, mcp_tool_port])
-    all_tools = tool_port.list_tools()
-    memory_repository = MemoryFileRepository(memory_state_dir())
-    memory_runtime = MemoryRuntime(
-        client=client,
-        memory_types=memory_types,
-        repository=memory_repository,
-        qdrant_client=qdrant_client,
-        qdrant_collection=qdrant_collection,
-        embedding_model=embedding_model,
-    )
-
-    state: dict[str, object] = {
-        "model": os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
-        "extra_system_prompt": os.getenv("OPENAI_SYSTEM_PROMPT", ""),
-        "previous_response_id": None,
-        "message_history": [],
-        "agents": agents,
-        "current_agent_id": current_agent_id,
-        "memory_runtime": memory_runtime,
-        "rag_runtime": rag_runtime,
-        "tool_port": tool_port,
-        "all_tools": all_tools,
-    }
+    state = bootstrap.state
+    client = state["client"]
+    current_agent_id = cast(str, state["current_agent_id"])
 
     print("OpenAI Chat CLI")
     print(f"Current agent: {current_agent_id}")

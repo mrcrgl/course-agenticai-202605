@@ -1,6 +1,7 @@
 # OpenAI Chat CLI (Python)
 
-A basic command-line chat app using the OpenAI Responses API with streamed output.
+Educational command-line agent project using the OpenAI Responses API with streamed output.
+The focus is readability, modular design, and clear extension points.
 
 ## Features
 
@@ -22,6 +23,17 @@ A basic command-line chat app using the OpenAI Responses API with streamed outpu
 - Task processor with LLM-driven `validate -> plan -> work` execution
 - Slash commands to control chat flow and active agent
 - Secrets loaded from `.env`
+
+## Project Structure (Learning-Oriented)
+
+- `src/agent/cli.py`: command parsing and CLI command dispatch.
+- `src/agent/main.py`: interactive chat loop and slash-command handling.
+- `src/agent/chat_bootstrap.py`: chat runtime initialization and validation.
+- `src/agent/app_context.py`: shared env parsing and client/tool runtime factories.
+- `src/agent/runtime_processors.py`: runtime processor implementations (`echo`, `task_step`).
+- `src/agent/mcp_*`: MCP config loading, protocol client, and tool port adapter.
+- `src/agent/memory_*`: memory config, storage, derivation, and injection runtime.
+- `src/agent/rag_*` and `rag_ingestion.py`: RAG chunking, ingestion, retrieval, and reranking.
 
 ## Agent Configuration
 
@@ -177,7 +189,7 @@ Task tools available in chat:
 - `task_create(objective)`
 - `task_get(task_id)`
 - `task_list()`
-- `task_schedule(task_id, step?)` where `step` is `validate|plan|work` (default `validate`)
+- `task_schedule(task_id)` schedules only the first task invocation (`validate` step)
 - `schedule(job_type, arguments?)` for generic job enqueue
 
 Or install as a script and run:
@@ -258,7 +270,7 @@ RAG ingestion storage layout:
 
 - raw file: `storage/rag/{sha256_hash}.{ext}`
 - metadata: `storage/rag/{sha256_hash}_metadata.json`
-- chunk list: `storage/rag/{sha256_hash}_chunked.json`
+- chunk file: `storage/rag/{sha256_hash}_chunked.json`
 
 The metadata file includes fields such as:
 
@@ -343,3 +355,7 @@ Optional vector command settings:
 - `task_step` processor executes LLM-backed structured steps:
   `validate` (objective clarity), `plan` (execution plan), `work` (objective execution using tools including MCP).
 - The processor self-schedules the next task step as a new job to persist each transition between steps.
+
+## License
+
+MIT (see [LICENSE](./LICENSE)).

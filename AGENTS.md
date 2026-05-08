@@ -13,6 +13,8 @@ This project is educational. Optimize for code that is easy to read, reason abou
 ## Segregation of Concerns
 - `agent/cli.py`: command parsing, user I/O, command dispatch only.
 - `agent/main.py`: interactive chat loop orchestration only.
+- `agent/chat_bootstrap.py`: chat runtime setup and config validation.
+- `agent/app_context.py`: env parsing and shared client/tool factory functions.
 - `agent/agents.py`: load/validate agent configs and build agent prompt sections.
 - `agent/memory_config.py`: load/validate memory strategy config.
 - `agent/memory_store.py`: in-memory memory structures and selection logic.

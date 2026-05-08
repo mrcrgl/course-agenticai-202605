@@ -9,27 +9,28 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from openai import OpenAI
-from qdrant_client import QdrantClient
 
 from .agent_runtime import AgentRuntime
+from .app_context import (
+    agent_runtime_poll_interval_from_env,
+    build_tool_runtime_context,
+    embedding_model_from_env,
+    env_int,
+    memory_collection_from_env,
+    qdrant_client_from_env,
+    rag_collection_from_env,
+    rag_extraction_model_from_env,
+    require_openai_client,
+)
 from .main import run_chat_loop
 from .documents_mcp_server import serve_documents_mcp_server
-from .jobs import JobFileRepository
-from .mcp_config import MCPConfigError, load_mcp_integration_config
-from .mcp_tool_port import MCPToolPort
 from .memory_files import MemoryFileRepository
 from .paths import (
     documents_storage_dir,
-    jobs_state_dir,
-    mcp_integration_config_file,
     memory_state_dir,
     rag_storage_dir,
-    tasks_state_dir,
 )
 from .qdrant_ops import (
-    DEFAULT_COLLECTION,
-    DEFAULT_EMBEDDING_MODEL,
     clear_collection,
     ingest_memory_entries,
     pair_similarity,
@@ -37,10 +38,7 @@ from .qdrant_ops import (
 )
 from .runtime_processors import EchoProcessor
 from .runtime_processors import TaskProcessor
-from .tasks import TaskFileRepository
-from .tools_port import BuiltinToolPort, CompositeToolPort
 from .rag_ingestion import (
-    DEFAULT_RAG_COLLECTION,
     FactExtractor,
     extract_chunks,
     ingest_chunks_to_qdrant,
@@ -66,51 +64,6 @@ BAKED_FACTS = [
 ]
 
 
-def _require_openai_client() -> OpenAI:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Missing OPENAI_API_KEY. Add it to your .env file.")
-    return OpenAI(api_key=api_key)
-
-
-def _qdrant_client() -> QdrantClient:
-    url = os.getenv("QDRANT_URL", "http://localhost:7333")
-    api_key = os.getenv("QDRANT_API_KEY")
-    return QdrantClient(url=url, api_key=api_key)
-
-
-def _embedding_model() -> str:
-    return os.getenv("OPENAI_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-
-
-def _collection_name() -> str:
-    return os.getenv("QDRANT_COLLECTION", DEFAULT_COLLECTION)
-
-
-def _rag_collection_name() -> str:
-    return os.getenv("QDRANT_RAG_COLLECTION", DEFAULT_RAG_COLLECTION)
-
-
-def _rag_extraction_model() -> str:
-    return os.getenv("OPENAI_RAG_EXTRACTION_MODEL", os.getenv("OPENAI_MODEL", "gpt-5"))
-
-
-def _rag_ingest_workers() -> int:
-    raw = os.getenv("RAG_INGEST_WORKERS", "2").strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return 2
-
-
-def _rag_pdf_fact_workers() -> int:
-    raw = os.getenv("RAG_PDF_FACT_WORKERS", "4").strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return 4
-
-
 def _positive_int_arg(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
@@ -119,20 +72,7 @@ def _positive_int_arg(value: str) -> int:
 
 
 def _rag_embed_batch_size() -> int:
-    raw = os.getenv("RAG_EMBED_BATCH_SIZE", "64").strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return 64
-
-
-def _agent_runtime_poll_interval() -> float:
-    raw = os.getenv("AGENT_RUNTIME_POLL_INTERVAL", "2.0").strip()
-    try:
-        value = float(raw)
-    except ValueError:
-        return 2.0
-    return value if value > 0 else 2.0
+    return env_int("RAG_EMBED_BATCH_SIZE", 64, minimum=1)
 
 
 def cmd_chat(_: argparse.Namespace) -> int:
@@ -140,25 +80,17 @@ def cmd_chat(_: argparse.Namespace) -> int:
 
 
 def cmd_run_agent_runtime(args: argparse.Namespace) -> int:
-    repository = JobFileRepository(jobs_state_dir())
-    tasks_repository = TaskFileRepository(tasks_state_dir())
-    builtin_tool_port = BuiltinToolPort(repository, tasks_repository)
-    try:
-        mcp_config = load_mcp_integration_config(mcp_integration_config_file())
-    except MCPConfigError as exc:
-        raise RuntimeError(f"MCP configuration error: {exc}") from exc
-    mcp_tool_port = MCPToolPort.from_config(mcp_config)
-    tool_port = CompositeToolPort([builtin_tool_port, mcp_tool_port])
-    openai_client = _require_openai_client()
+    runtime_context = build_tool_runtime_context()
+    openai_client = require_openai_client()
     task_processor = TaskProcessor(
         openai_client=openai_client,
-        jobs_repository=repository,
-        tasks_repository=tasks_repository,
-        tool_port=tool_port,
-        tool_specs=tool_port.list_tools(),
+        jobs_repository=runtime_context.jobs_repository,
+        tasks_repository=runtime_context.tasks_repository,
+        tool_port=runtime_context.tool_port,
+        tool_specs=runtime_context.all_tools,
     )
     runtime = AgentRuntime(
-        repository=repository,
+        repository=runtime_context.jobs_repository,
         processors={
             "echo": EchoProcessor(),
             "task_step": task_processor,
@@ -185,8 +117,8 @@ def cmd_serve_documents_mcp(args: argparse.Namespace) -> int:
 
 
 def cmd_ingest_memory(_: argparse.Namespace) -> int:
-    openai_client = _require_openai_client()
-    qdrant_client = _qdrant_client()
+    openai_client = require_openai_client()
+    qdrant_client = qdrant_client_from_env()
     repository = MemoryFileRepository(memory_state_dir())
     entries = repository.list_all_entries()
     if not entries:
@@ -196,30 +128,30 @@ def cmd_ingest_memory(_: argparse.Namespace) -> int:
     inserted = ingest_memory_entries(
         openai_client=openai_client,
         qdrant_client=qdrant_client,
-        embedding_model=_embedding_model(),
-        collection_name=_collection_name(),
+        embedding_model=embedding_model_from_env(),
+        collection_name=memory_collection_from_env(),
         entries=entries,
         source_of_information=os.getenv("MEMORY_SOURCE_OF_INFORMATION", "derived_memory"),
     )
-    print(f"Ingested {inserted} memory entries into collection '{_collection_name()}'.")
+    print(f"Ingested {inserted} memory entries into collection '{memory_collection_from_env()}'.")
     return 0
 
 
 def cmd_clear_vectors(_: argparse.Namespace) -> int:
-    qdrant_client = _qdrant_client()
-    removed = clear_collection(qdrant_client, _collection_name())
+    qdrant_client = qdrant_client_from_env()
+    removed = clear_collection(qdrant_client, memory_collection_from_env())
     if removed:
-        print(f"Cleared vector collection '{_collection_name()}'.")
+        print(f"Cleared vector collection '{memory_collection_from_env()}'.")
     else:
-        print(f"Vector collection '{_collection_name()}' does not exist.")
+        print(f"Vector collection '{memory_collection_from_env()}' does not exist.")
     return 0
 
 
 def cmd_test_embeddings(args: argparse.Namespace) -> int:
-    openai_client = _require_openai_client()
+    openai_client = require_openai_client()
     results = similarity_against_baked_strings(
         openai_client=openai_client,
-        embedding_model=_embedding_model(),
+        embedding_model=embedding_model_from_env(),
         query=args.text,
         baked_strings=BAKED_FACTS,
     )
@@ -231,7 +163,7 @@ def cmd_test_embeddings(args: argparse.Namespace) -> int:
 
 
 def cmd_compare_embeddings(_: argparse.Namespace) -> int:
-    openai_client = _require_openai_client()
+    openai_client = require_openai_client()
     text_a = input("Text A: ").strip()
     text_b = input("Text B: ").strip()
     if not text_a or not text_b:
@@ -240,7 +172,7 @@ def cmd_compare_embeddings(_: argparse.Namespace) -> int:
 
     result = pair_similarity(
         openai_client=openai_client,
-        embedding_model=_embedding_model(),
+        embedding_model=embedding_model_from_env(),
         text_a=text_a,
         text_b=text_b,
     )
@@ -256,7 +188,7 @@ def cmd_ingest_rag_documents(args: argparse.Namespace) -> int:
     source_workers = max(1, int(args.workers))
     pdf_fact_workers = max(1, int(args.pdf_fact_workers))
     storage_root = rag_storage_dir()
-    extraction_model = _rag_extraction_model()
+    extraction_model = rag_extraction_model_from_env()
     print(
         "[debug] ingest-rag-documents configuration "
         f"sources={len(args.sources)} source_workers={source_workers} "
@@ -264,7 +196,7 @@ def cmd_ingest_rag_documents(args: argparse.Namespace) -> int:
     )
 
     def _ingest_one(source: str) -> dict:
-        openai_client = _require_openai_client()
+        openai_client = require_openai_client()
         extractor = FactExtractor(openai_client, extraction_model)
         print(f"[debug] source={source} loading")
         loaded = load_document(source)
@@ -316,11 +248,11 @@ def cmd_ingest_rag_documents(args: argparse.Namespace) -> int:
 
 
 def cmd_embed_rag_chunks(args: argparse.Namespace) -> int:
-    openai_client = _require_openai_client()
-    qdrant_client = _qdrant_client()
+    openai_client = require_openai_client()
+    qdrant_client = qdrant_client_from_env()
     storage_root = rag_storage_dir()
-    embedding_model = _embedding_model()
-    rag_collection = _rag_collection_name()
+    embedding_model = embedding_model_from_env()
+    rag_collection = rag_collection_from_env()
     batch_size = max(1, int(args.batch_size))
 
     chunk_files = resolve_chunk_files(storage_root, list(args.selectors or []))
@@ -396,7 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     runtime_parser.add_argument(
         "--poll-interval",
         type=float,
-        default=_agent_runtime_poll_interval(),
+        default=agent_runtime_poll_interval_from_env(),
         help="Polling interval in seconds (default: AGENT_RUNTIME_POLL_INTERVAL or 2.0).",
     )
     runtime_parser.add_argument(
@@ -468,19 +400,19 @@ def build_parser() -> argparse.ArgumentParser:
     rag_parser.add_argument(
         "--workers",
         type=_positive_int_arg,
-        default=_rag_ingest_workers(),
+        default=env_int("RAG_INGEST_WORKERS", 2, minimum=1),
         help=(
             "Number of sources to process in parallel "
-            f"(default from RAG_INGEST_WORKERS or {_rag_ingest_workers()})."
+            f"(default from RAG_INGEST_WORKERS or {env_int('RAG_INGEST_WORKERS', 2, minimum=1)})."
         ),
     )
     rag_parser.add_argument(
         "--pdf-fact-workers",
         type=_positive_int_arg,
-        default=_rag_pdf_fact_workers(),
+        default=env_int("RAG_PDF_FACT_WORKERS", 4, minimum=1),
         help=(
             "Parallel workers for PDF page visual fact extraction per source "
-            f"(default from RAG_PDF_FACT_WORKERS or {_rag_pdf_fact_workers()})."
+            f"(default from RAG_PDF_FACT_WORKERS or {env_int('RAG_PDF_FACT_WORKERS', 4, minimum=1)})."
         ),
     )
     rag_parser.set_defaults(handler=cmd_ingest_rag_documents)
